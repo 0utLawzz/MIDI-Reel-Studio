@@ -19,7 +19,9 @@ const nextConfig: NextConfig = {
       },
     ],
   },
-  ...(process.env.VERCEL ? {} : { output: 'standalone' as const }),
+  ...(process.env.NODE_ENV === 'production' && !process.env.VERCEL
+    ? { output: 'standalone' as const }
+    : {}),
   transpilePackages: ['motion'],
   webpack: (config, {dev}) => {
     // HMR is disabled in AI Studio via DISABLE_HMR env var.
