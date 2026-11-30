@@ -21,8 +21,8 @@ import {
   Sparkles,
   Square,
   Trash2,
-  Upload,
 } from 'lucide-react';
+import MidiUploadZone from './MidiUploadZone';
 import {
   EXPORT_PROFILES,
   ExportProfileId,
@@ -103,6 +103,7 @@ export default function VisualizerStudio() {
   const [quantizeGrid, setQuantizeGrid] = useState<QuantizeGrid>('off');
   const [uploadError, setUploadError] = useState<string | null>(null);
   const [isDragging, setIsDragging] = useState<boolean>(false);
+  const [uploadResetSignal, setUploadResetSignal] = useState<number>(0);
 
   // Audio & Tempo Controls
   const [tempoScale, setTempoScale] = useState<number>(1.0);
@@ -165,7 +166,8 @@ export default function VisualizerStudio() {
 
   // DOM & Engine refs
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
-  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const stageWrapperRef = useRef<HTMLDivElement | null>(null);
+  const [stageBox, setStageBox] = useState<{ width: number; height: number } | null>(null);
   const audioFileInputRef = useRef<HTMLInputElement | null>(null);
   const rendererRef = useRef<ReelCanvasEngine | null>(null);
   const decodedAudioBufferRef = useRef<AudioBuffer | null>(null);
@@ -515,9 +517,7 @@ export default function VisualizerStudio() {
       partRef.current.dispose();
       partRef.current = null;
     }
-    if (fileInputRef.current) {
-      fileInputRef.current.value = '';
-    }
+    setUploadResetSignal((n) => n + 1);
     setSong(null);
     setActiveDemoId(null);
     setSourceLabel('No MIDI loaded — drop a .mid file or pick a demo');
@@ -582,6 +582,122 @@ export default function VisualizerStudio() {
     };
   }, []);
 
+  // Keep stage canvas strictly proportional & fitted inside center pane at all viewports
+  useEffect(() => {
+    const wrapper = stageWrapperRef.current;
+    if (!wrapper) return;
+
+    const computeBox = () => {
+      const rect = wrapper.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
+      const pad = 28; // room for 2px border + 18px hard #00ff66 offset shadow
+      const availW = Math.max(160, rect.width - pad);
+      const availH = Math.max(200, rect.height - pad);
+      const aspect = canvasW / canvasH;
+      let w = availW;
+      let h = w / aspect;
+      if (h > availH) {
+        h = availH;
+        w = h * aspect;
+      }
+      setStageBox((prev) => {
+        const nextW = Math.max(140, Math.floor(w));
+        const nextH = Math.max(140, Math.floor(h));
+        if (prev && prev.width === nextW && prev.height === nextH) return prev;
+        return { width: nextW, height: nextH };
+      });
+    };
+
+    computeBox();
+    const ro = new ResizeObserver(computeBox);
+    ro.observe(wrapper);
+    return () => ro.disconnect();
+  }, [canvasW, canvasH, uiLayout, isPanelInteracting]);
+
+  const drawCanvasFrame = useCallback((t: number, deltaTime: number) => {
+    const canvas = canvasRef.current;
+    if (!canvas) return;
+    if (!rendererRef.current) {
+      rendererRef.current = new ReelCanvasEngine();
+    }
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    const settings = liveSettingsRef.current;
+    const activeScene = sceneRef.current;
+    const activeSong = songRef.current;
+
+    if (activeScene && activeSong) {
+      rendererRef.current.render(ctx, activeScene, {
+        currentTime: t,
+        deltaTime,
+        songDuration: settings.effectiveDuration,
+        canvasWidth: settings.canvasW,
+        canvasHeight: settings.canvasH,
+        scrollSpeed: settings.scrollSpeed,
+        bounceHeight: settings.bounceHeight,
+        ballRadius: settings.ballRadius,
+        trailLength: settings.trailLength,
+        playheadRatio: settings.playheadRatio,
+        bloomIntensity: settings.bloomIntensity,
+        bgTheme: settings.bgTheme,
+        noteColorMode: settings.noteColorMode,
+        showGridLines: settings.showGridLines,
+        showRipples: settings.showRipples,
+        showParticleBurst: settings.showParticleBurst,
+        ball1Color: settings.ball1Color,
+        ball2Color: settings.ball2Color,
+        showNoteLabels: settings.showNoteLabels,
+        hookText: settings.hookText,
+        revealTitle: settings.revealTitle,
+        watermarkText: settings.watermarkText,
+        beatTimes: activeScene.beatTimes,
+        isPlaying: settings.isPlaying || settings.isExporting,
+      });
+    } else {
+      rendererRef.current.renderEmpty(
+        ctx,
+        settings.bgTheme,
+        settings.canvasW,
+        settings.canvasH
+      );
+    }
+  }, []);
+
+  // Immediate synchronous redraw when canvas dimensions, scene, or visual settings change
+  useEffect(() => {
+    let t = 0;
+    try {
+      t = Tone.getTransport().seconds;
+    } catch {
+      t = 0;
+    }
+    drawCanvasFrame(t, 0);
+  }, [
+    drawCanvasFrame,
+    scene,
+    song,
+    canvasW,
+    canvasH,
+    scrollSpeed,
+    bounceHeight,
+    ballRadius,
+    trailLength,
+    playheadRatio,
+    bloomIntensity,
+    bgTheme,
+    noteColorMode,
+    showGridLines,
+    showRipples,
+    showParticleBurst,
+    ball1Color,
+    ball2Color,
+    showNoteLabels,
+    hookText,
+    revealTitle,
+    watermarkText,
+  ]);
+
   // 60 FPS Canvas Render Loop strictly synced to Tone.Transport.seconds
   useEffect(() => {
     let rafId = 0;
@@ -591,14 +707,20 @@ export default function VisualizerStudio() {
       const deltaTime = Math.min(0.05, Math.max(0, (now - lastFrameTs) / 1000));
       lastFrameTs = now;
 
-      const transport = Tone.getTransport();
-      const t = transport.seconds;
+      let t = 0;
+      let transport: ReturnType<typeof Tone.getTransport> | null = null;
+      try {
+        transport = Tone.getTransport();
+        t = transport.seconds;
+      } catch {
+        t = 0;
+      }
+
       const settings = liveSettingsRef.current;
       const activeScene = sceneRef.current;
       const activeSong = songRef.current;
-      const canvas = canvasRef.current;
 
-      if (activeSong && activeScene) {
+      if (activeSong && activeScene && transport) {
         const endWithOutro = settings.effectiveDuration + 1.5;
 
         if (settings.isExporting) {
@@ -628,53 +750,14 @@ export default function VisualizerStudio() {
         }
       }
 
-      if (canvas && rendererRef.current) {
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          if (activeScene && activeSong) {
-            rendererRef.current.render(ctx, activeScene, {
-              currentTime: t,
-              deltaTime,
-              songDuration: settings.effectiveDuration,
-              canvasWidth: settings.canvasW,
-              canvasHeight: settings.canvasH,
-              scrollSpeed: settings.scrollSpeed,
-              bounceHeight: settings.bounceHeight,
-              ballRadius: settings.ballRadius,
-              trailLength: settings.trailLength,
-              playheadRatio: settings.playheadRatio,
-              bloomIntensity: settings.bloomIntensity,
-              bgTheme: settings.bgTheme,
-              noteColorMode: settings.noteColorMode,
-              showGridLines: settings.showGridLines,
-              showRipples: settings.showRipples,
-              showParticleBurst: settings.showParticleBurst,
-              ball1Color: settings.ball1Color,
-              ball2Color: settings.ball2Color,
-              showNoteLabels: settings.showNoteLabels,
-              hookText: settings.hookText,
-              revealTitle: settings.revealTitle,
-              watermarkText: settings.watermarkText,
-              beatTimes: activeScene.beatTimes,
-              isPlaying: settings.isPlaying || settings.isExporting,
-            });
-          } else {
-            rendererRef.current.renderEmpty(
-              ctx,
-              settings.bgTheme,
-              settings.canvasW,
-              settings.canvasH
-            );
-          }
-        }
-      }
+      drawCanvasFrame(t, deltaTime);
 
       rafId = window.requestAnimationFrame(frame);
     };
 
     rafId = window.requestAnimationFrame(frame);
     return () => window.cancelAnimationFrame(rafId);
-  }, []);
+  }, [drawCanvasFrame]);
 
   const togglePlayPause = useCallback(async () => {
     if (!song || isExporting) return;
@@ -715,19 +798,12 @@ export default function VisualizerStudio() {
     return () => window.removeEventListener('keydown', onKeyDown);
   }, [togglePlayPause, stopPlayback, isExporting]);
 
-  const handleFileUpload = async (file: File) => {
-    if (!/\.(mid|midi)$/i.test(file.name)) {
-      setUploadError('Please choose a valid .mid or .midi file.');
-      return;
-    }
-    try {
-      const buf = await file.arrayBuffer();
-      const midi = new Midi(buf);
-      applyParsedMidi(midi, file.name);
-    } catch {
-      setUploadError('Could not parse this MIDI file. Please try another .mid file.');
-    }
-  };
+  const handleMidiParsed = useCallback(
+    (midi: Midi, fileName: string) => {
+      applyParsedMidi(midi, fileName);
+    },
+    [applyParsedMidi]
+  );
 
   const handleSeek = (nextSec: number) => {
     if (isExporting || !song) return;
@@ -1031,7 +1107,7 @@ export default function VisualizerStudio() {
         </div>
 
         {/* Center Visualizer Stage + Player Controls (.visualizer-pane) */}
-        <section className="studio-dot-grid relative flex flex-col justify-between p-4 lg:p-6 gap-4 min-h-0 overflow-hidden">
+        <section className="studio-dot-grid relative flex flex-col justify-between p-4 lg:p-6 gap-4 min-h-[480px] lg:min-h-0 overflow-hidden">
           {/* Section Header: Social Media Export Profile & Quick View Toggle */}
           <header className="w-full flex flex-wrap items-center justify-between gap-3 shrink-0">
             <div className="flex items-center gap-3 text-[11px] font-mono uppercase tracking-[0.14em] text-[#eeeee2]/60 tabular-nums">
@@ -1098,9 +1174,23 @@ export default function VisualizerStudio() {
           )}
 
           {/* Stage Wrapper & Brutalist Hard-Shadow Frame (.stage) */}
-          <div className="flex-1 min-h-0 flex items-center justify-center py-2">
+          <div
+            ref={stageWrapperRef}
+            className="flex-1 min-h-[340px] lg:min-h-0 w-full flex items-center justify-center p-2 sm:p-4 overflow-hidden"
+          >
             <div
-              className={`relative bg-black border-2 border-[#eeeee2] shadow-[10px_10px_0px_#00ff66] lg:shadow-[18px_18px_0px_#00ff66] flex items-center justify-center transition-all duration-200 ${activeExportProfile.aspectClass}`}
+              style={
+                stageBox
+                  ? { width: `${stageBox.width}px`, height: `${stageBox.height}px` }
+                  : {
+                      aspectRatio: `${canvasW} / ${canvasH}`,
+                      height: canvasH >= canvasW ? 'min(56vh, 100%)' : 'auto',
+                      width: canvasW > canvasH ? 'min(100%, 760px)' : 'auto',
+                      maxWidth: '100%',
+                      maxHeight: '100%',
+                    }
+              }
+              className="relative bg-black border-2 border-[#eeeee2] shadow-[10px_10px_0px_#00ff66] lg:shadow-[18px_18px_0px_#00ff66] flex items-center justify-center transition-[width,height] duration-150"
             >
               <canvas
                 ref={canvasRef}
@@ -1293,58 +1383,14 @@ export default function VisualizerStudio() {
                     </span>
                   </div>
 
-                  <div
-                    role="button"
-                    tabIndex={0}
-                    onClick={() => fileInputRef.current?.click()}
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter' || e.key === ' ') {
-                        e.preventDefault();
-                        fileInputRef.current?.click();
-                      }
-                    }}
-                    onDragOver={(e) => {
-                      e.preventDefault();
-                      setIsDragging(true);
-                    }}
-                    onDragLeave={() => setIsDragging(false)}
-                    onDrop={(e) => {
-                      e.preventDefault();
-                      setIsDragging(false);
-                      const f = e.dataTransfer.files?.[0];
-                      if (f) void handleFileUpload(f);
-                    }}
-                    className={`border p-4 text-center cursor-pointer transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[#00ff66] ${
-                      isDragging
-                        ? 'border-[#00ff66] bg-[#00ff66]/10'
-                        : 'border-[#eeeee2]/15 bg-[#0c0c0e] hover:border-[#00ff66]/60'
-                    }`}
-                  >
-                    <Upload className="w-4 h-4 mx-auto mb-1.5 text-[#eeeee2]/70" />
-                    <div className="font-mono text-[11px] uppercase tracking-wider text-[#eeeee2]">
-                      Drop MIDI or Click to Browse
-                    </div>
-                    <div className="font-mono text-[11px] text-[#00ff66] mt-1 truncate px-2">
-                      {sourceLabel}
-                    </div>
-                    <input
-                      ref={fileInputRef}
-                      type="file"
-                      accept=".mid,.midi"
-                      className="hidden"
-                      onChange={(e) => {
-                        const f = e.target.files?.[0];
-                        if (f) void handleFileUpload(f);
-                        e.target.value = '';
-                      }}
-                    />
-                  </div>
-
-                  {uploadError && (
-                    <p className="text-xs font-mono text-rose-400" role="alert">
-                      {uploadError}
-                    </p>
-                  )}
+                  <MidiUploadZone
+                    key={uploadResetSignal}
+                    onMidiParsed={handleMidiParsed}
+                    activeLabel={sourceLabel}
+                    disabled={isExporting}
+                    externalError={uploadError}
+                    onDraggingChange={setIsDragging}
+                  />
 
                   <button
                     type="button"

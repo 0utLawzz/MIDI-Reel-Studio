@@ -206,6 +206,31 @@ function getContrastingText(hex: string): string {
   return luminance > 0.58 ? '#090D16' : '#F8FAFC';
 }
 
+function drawRoundRect(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  r: number
+) {
+  if (typeof ctx.roundRect === 'function') {
+    ctx.roundRect(x, y, w, h, r);
+    return;
+  }
+  const rad = Math.max(0, Math.min(r, w / 2, h / 2));
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
+  ctx.closePath();
+}
+
 function createBallGlowSprite(
   color: string,
   radius: number,
@@ -623,13 +648,13 @@ export class ReelCanvasEngine {
         }
         ctx.fillStyle = barFill;
         ctx.beginPath();
-        ctx.roundRect(x, topY, w, barH, radius);
+        drawRoundRect(ctx, x, topY, w, barH, radius);
         ctx.fill();
         ctx.restore();
 
         ctx.fillStyle = `rgba(255, 255, 255, ${0.18 + attackFlash * 0.45})`;
         ctx.beginPath();
-        ctx.roundRect(x, topY, w, barH, radius);
+        drawRoundRect(ctx, x, topY, w, barH, radius);
         ctx.fill();
       } else {
         ctx.save();
@@ -640,13 +665,13 @@ export class ReelCanvasEngine {
         ctx.fillStyle = barFill;
         ctx.globalAlpha = x + w < playheadX ? 0.58 : 0.92;
         ctx.beginPath();
-        ctx.roundRect(x, topY, w, barH, radius);
+        drawRoundRect(ctx, x, topY, w, barH, radius);
         ctx.fill();
 
         ctx.shadowBlur = 0;
         ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
         ctx.beginPath();
-        ctx.roundRect(x + 2, topY + 1, Math.max(4, w - 4), 3, 2);
+        drawRoundRect(ctx, x + 2, topY + 1, Math.max(4, w - 4), 3, 2);
         ctx.fill();
         ctx.restore();
       }
@@ -654,7 +679,7 @@ export class ReelCanvasEngine {
       if (showNoteLabels && w >= 26) {
         ctx.save();
         ctx.beginPath();
-        ctx.roundRect(x, topY, w, barH, radius);
+        drawRoundRect(ctx, x, topY, w, barH, radius);
         ctx.clip();
         ctx.fillStyle = isActive ? '#090D16' : barText;
         ctx.fillText(note.pitchClassName, x + 8, cy + 0.5);
